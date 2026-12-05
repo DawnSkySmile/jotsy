@@ -29,29 +29,17 @@ extension _Initiator on LanSyncSession {
     _settingsIncluded = _syncSettings && theirs.syncSettings;
 
     _setStage(LanSyncStage.comparing);
-    final snapshot = await _keepAlive(() async {
-      await _context.flushAll();
-      return _context.state.refreshCheckpoint(
-        includeSettings: _settingsIncluded,
-      );
-    });
-    _checkpoint();
-    final entities = <SyncEntity>{
-      for (final name in theirs.entities) ?SyncEntity.tryParse(name),
-    };
-    final local = SyncLocalPlanSide(
-      deviceId: _context.deviceId,
-      snapshot: snapshot,
-      entities: entities,
-      participatesInSettings: _settingsIncluded,
-      restoredPending: peer.restoredPending,
-    );
-    final remote = await _fetchManifest(entities, theirs);
-    final plan = await _planWithConfirmations(local, remote);
+    // 将快照、本地清单与远端清单限定在规划作用域内，拿到 SyncPlan 后立即脱离
+    // 局部引用，避免在漫长的媒体文件收发期间继续常驻整库同步清单。
+    final plan = await _prepareInitiatorPlan(theirs);
 
     _copies = [
       for (final copy in plan.conflictCopies)
-        LanSyncCopyInfo(diaryId: copy.copyId, title: copy.title),
+        LanSyncCopyInfo(
+          diaryId: copy.copyId,
+          title: copy.title,
+          entity: copy.entity,
+        ),
     ];
     final media = await _negotiateMedia(plan);
     await _send(LanSyncSessionMessages.plan, {
@@ -73,6 +61,28 @@ extension _Initiator on LanSyncSession {
     await _pushFiles(media.push);
     await _pullFiles(media.pull);
     await _applyBothSides(plan);
+  }
+
+  Future<SyncPlan> _prepareInitiatorPlan(LanSyncSessionHello theirs) async {
+    final snapshot = await _keepAlive(() async {
+      await _context.flushAll();
+      return _context.state.refreshCheckpoint(
+        includeSettings: _settingsIncluded,
+      );
+    });
+    _checkpoint();
+    final entities = <SyncEntity>{
+      for (final name in theirs.entities) ?SyncEntity.tryParse(name),
+    };
+    final local = SyncLocalPlanSide(
+      deviceId: _context.deviceId,
+      snapshot: snapshot,
+      entities: entities,
+      participatesInSettings: _settingsIncluded,
+      restoredPending: peer.restoredPending,
+    );
+    final remote = await _fetchManifest(entities, theirs);
+    return _planWithConfirmations(local, remote);
   }
 
   Future<SyncPlanSideData> _fetchManifest(
@@ -191,7 +201,12 @@ extension _Initiator on LanSyncSession {
     await _send(LanSyncSessionMessages.apply, {
       ...lanSyncPlanTailToJson(plan.remote),
       'copies': [
-        for (final copy in _copies) {'id': copy.diaryId, 'title': copy.title},
+        for (final copy in _copies)
+          {
+            'id': copy.diaryId,
+            'title': copy.title,
+            if (copy.entity != SyncEntity.diary) 'entity': copy.entity.name,
+          },
       ],
     });
     final applied = await _expect(const {LanSyncSessionMessages.applied});

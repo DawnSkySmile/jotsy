@@ -240,7 +240,19 @@ String syncTodoFingerprint(SyncRawTodo row) =>
           ..real(row.sortOrder)
           ..string(row.metadata)
           ..integer(row.createdAt)
-          ..integer(row.updatedAt))
+          ..integer(row.updatedAt)
+          ..string(row.habit))
+        .finish();
+
+String syncTodoCheckinFingerprint(SyncRawTodoCheckin row) =>
+    (SyncFingerprint()
+          ..string(row.checkinId)
+          ..string(row.todoId)
+          ..string(row.day)
+          ..real(row.value)
+          ..string(row.kind)
+          ..string(row.metadata)
+          ..integer(row.createdAt))
         .finish();
 
 String syncAiMemoryEntityFingerprint(
@@ -303,6 +315,16 @@ String syncAiRecapFingerprint(SyncRawAiRecap row) =>
           ..string(row.personaId)
           ..string(row.meta)
           ..integer(row.createdAt))
+        .finish();
+
+String syncDiaryDraftFingerprint(SyncRawDiaryDraft row) =>
+    (SyncFingerprint()
+          ..string(row.draftId)
+          ..string(row.title)
+          ..string(row.contentText)
+          ..string(row.payload)
+          ..integer(row.createdAt)
+          ..integer(row.updatedAt))
         .finish();
 
 void _feedMemorySources(

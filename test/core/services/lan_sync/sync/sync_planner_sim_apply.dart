@@ -91,9 +91,11 @@ int simApply(SimReplica replica, SyncSidePlan plan) {
       case SyncEntity.template ||
           SyncEntity.dayMood ||
           SyncEntity.todoFocus ||
+          SyncEntity.todoCheckin ||
           SyncEntity.aiMemoryEntity ||
           SyncEntity.aiMemory ||
           SyncEntity.aiRecap ||
+          SyncEntity.draft ||
           SyncEntity.settings ||
           SyncEntity.prefs:
         throw UnsupportedError('模拟里没有 ${write.key.entity}');

@@ -1,5 +1,4 @@
 import 'dart:io';
-import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
@@ -53,16 +52,20 @@ class NotebookCoverImage extends StatelessWidget {
   }) {
     final file = FileImage(File(path));
     if (style.hasDefaultCrop && height == null) {
-      return boundedImageProvider(
-        file,
-        width: (width * devicePixelRatio).round(),
-      );
+      final w = (width * devicePixelRatio).round().clamp(1, 1600);
+      // 保留 ResizeImage（与默认样式一致），同时限制高度避免长图按 8192px 解码。
+      final maxH = (width * 3 * devicePixelRatio).round().clamp(1, 1600);
+      return boundedImageProvider(file, width: w, height: maxH);
     }
-    final extent = math.max(width, height ?? 0) * style.zoom * 1.5;
-    return boundedImageProvider(
-      file,
-      width: (extent * devicePixelRatio).round(),
+    // 放大取景或显式定高时双向封顶至多 1600px，避免 4 倍缩放 + 单轴解码把单张封面
+    // 撑到 40–118 MiB。
+    final zoom = style.zoom.clamp(1.0, 4.0);
+    final w = (width * zoom * devicePixelRatio).round().clamp(1, 1600);
+    final h = ((height ?? width) * zoom * devicePixelRatio).round().clamp(
+      1,
+      1600,
     );
+    return boundedImageProvider(file, width: w, height: h, cover: true);
   }
 
   @override
@@ -87,15 +90,111 @@ class NotebookCoverImage extends StatelessWidget {
         widthFactor: style.zoom,
         heightFactor: style.zoom,
         alignment: alignment,
-        child: Image(
+        child: _RetainedCoverImage(
           image: image,
-          fit: BoxFit.cover,
           alignment: alignment,
           filterQuality: FilterQuality.medium,
           frameBuilder: expressiveImageFrameBuilder,
           errorBuilder: (_, _, _) => const SizedBox.shrink(),
         ),
       ),
+    );
+  }
+}
+
+/// 持有随挂载生命周期存在的图片流监听的 cover 图片（用于自定义取景分支）。
+///
+/// 与 [CoverCroppedImage] 里的 `LongImageCoverAlignment` 一致：在页面被路由遮挡
+/// 关掉 `TickerMode` 或开启系统「减少动画」时，Flutter 的 `Image` 会移除自身监听；
+/// 若没有额外监听，后台清理普通缓存后再返回页面会缓存未命中闪白，且反色等依赖
+/// 变更还可能留下 0 监听孤儿 live 条目。此处在挂载期间维持同一条流的轻量监听，
+/// 卸载或换图时立即解除。
+class _RetainedCoverImage extends StatefulWidget {
+  const _RetainedCoverImage({
+    required this.image,
+    required this.alignment,
+    required this.filterQuality,
+    required this.frameBuilder,
+    required this.errorBuilder,
+  });
+
+  final ImageProvider image;
+  final AlignmentGeometry alignment;
+  final FilterQuality filterQuality;
+  final ImageFrameBuilder frameBuilder;
+  final ImageErrorWidgetBuilder errorBuilder;
+
+  @override
+  State<_RetainedCoverImage> createState() => _RetainedCoverImageState();
+}
+
+class _RetainedCoverImageState extends State<_RetainedCoverImage> {
+  late final DisposableBuildContext<_RetainedCoverImageState> _scrollContext =
+      DisposableBuildContext<_RetainedCoverImageState>(this);
+  ImageStream? _stream;
+  late final ImageStreamListener _listener = ImageStreamListener(
+    _handleImage,
+    onError: (_, _) {},
+    reportErrors: false,
+  );
+  bool _listening = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _listen();
+  }
+
+  @override
+  void didUpdateWidget(_RetainedCoverImage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.image != widget.image) {
+      _listen();
+    }
+  }
+
+  void _listen() {
+    final stream = ScrollAwareImageProvider(
+      context: _scrollContext,
+      imageProvider: widget.image,
+    ).resolve(createLocalImageConfiguration(context));
+    if (stream.key == _stream?.key) {
+      return;
+    }
+    _stopListening();
+    _stream = stream;
+    _listening = true;
+    stream.addListener(_listener);
+  }
+
+  void _stopListening() {
+    if (_listening) {
+      _stream?.removeListener(_listener);
+      _listening = false;
+    }
+  }
+
+  void _handleImage(ImageInfo info, bool synchronousCall) {
+    // 仅保持流处于 live 状态，不持有位图副本。
+    info.dispose();
+  }
+
+  @override
+  void dispose() {
+    _scrollContext.dispose();
+    _stopListening();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Image(
+      image: widget.image,
+      fit: BoxFit.cover,
+      alignment: widget.alignment,
+      filterQuality: widget.filterQuality,
+      frameBuilder: widget.frameBuilder,
+      errorBuilder: widget.errorBuilder,
     );
   }
 }

@@ -252,6 +252,18 @@ mixin _AppDatabaseSyncWrites
   Future<void> syncDeleteTodo(String todoId) =>
       (delete(todos)..where((t) => t.todoId.equals(todoId))).go();
 
+  /// 打卡记录写完不改，正常只会新增；同一条已在时照原值覆盖（坏数据修复）。
+  Future<void> syncWriteTodoCheckin(TodoCheckinsCompanion row) async {
+    final count = await (update(
+      todoCheckins,
+    )..where((t) => t.checkinId.equals(row.checkinId.value))).write(row);
+    if (count == 0) await into(todoCheckins).insert(row);
+  }
+
+  /// 对方删了这条记录（记错删掉、或删了整个打卡）时经墓碑传播过来。
+  Future<void> syncDeleteTodoCheckin(String checkinId) =>
+      (delete(todoCheckins)..where((t) => t.checkinId.equals(checkinId))).go();
+
   /// 专注记录不可变，正常只会新增；同一条已在时照原值覆盖（坏数据修复）。
   Future<void> syncWriteTodoFocus(TodoFocusSessionsCompanion row) async {
     final count = await (update(
@@ -367,6 +379,34 @@ mixin _AppDatabaseSyncWrites
                 t.resultId.equals(resultId) & t.kind.equals(AiResultKind.recap),
           ))
           .go();
+
+  /// 按业务 id 插入或按原值更新一份草稿。
+  ///
+  /// [buildRow] 在解析好本机标签 id 之后构造最终伴随对象（把规范记录里的标签名
+  /// 换回本机 `tags.id` 写进 `payload.selectedTagIds`）；缺标签时以
+  /// [newTagColor] 兜底建出（正常情况下 `tag:` 记录排在 `draft:` 之前，写入时
+  /// 标签已在库里）。
+  Future<void> syncWriteDraft(
+    DiaryDraftsCompanion Function(List<int> selectedTagIds) buildRow,
+    Iterable<String> tagNames, {
+    required int newTagColor,
+  }) async {
+    final tagIds = <int>{};
+    for (final name in tagNames) {
+      if (name.isEmpty) continue;
+      tagIds.add(await _syncTagIdFor(name, newTagColor));
+    }
+    final sortedIds = tagIds.toList()..sort();
+    final row = buildRow(sortedIds);
+    final count = await (update(
+      diaryDrafts,
+    )..where((t) => t.draftId.equals(row.draftId.value))).write(row);
+    if (count == 0) await into(diaryDrafts).insert(row);
+  }
+
+  /// 删除一份草稿（硬删除，草稿没有回收站与关联表）。
+  Future<void> syncDeleteDraft(String draftId) =>
+      (delete(diaryDrafts)..where((t) => t.draftId.equals(draftId))).go();
 
   Future<int?> _syncDiaryLocalId(String diaryId) async {
     final row = await customSelect(

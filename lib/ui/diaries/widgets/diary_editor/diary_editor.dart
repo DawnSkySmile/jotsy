@@ -48,8 +48,10 @@ import '../../controllers/diary_mind_map_editing.dart';
 import 'diary_editor_spans.dart';
 import 'diary_link_spans.dart';
 import 'diary_pangu_spans.dart';
+import 'diary_text_background.dart';
 import 'diary_editor_styles.dart';
 import 'diary_editor_interaction_layer.dart';
+import 'diary_editor_selection_gestures.dart';
 import 'diary_editor_selection_toolbar.dart';
 import 'diary_inline_page.dart';
 import 'diary_scroll_page.dart';
@@ -237,16 +239,25 @@ class _DiaryEditorState extends ConsumerState<DiaryEditor> {
   final DiaryTableKeyboardInterceptor _tableInterceptor =
       DiaryTableKeyboardInterceptor();
 
-  /// 软键盘在嵌入块旁的退格（见 [DiaryEmbedKeyboardInterceptor]），排在
-  /// 表格拦截器之后。
-  final DiaryEmbedKeyboardInterceptor _embedInterceptor =
-      DiaryEmbedKeyboardInterceptor();
+  /// 软键盘浮动光标兜底与选区手势层的边缘自动滚动桥接。
+  final DiaryFloatingCursorRelay _floatingCursorRelay =
+      DiaryFloatingCursorRelay();
+
+  /// 软键盘在嵌入块旁的退格与浮动光标兜底（见 [DiaryEmbedKeyboardInterceptor]），
+  /// 排在表格拦截器之后。
+  late final DiaryEmbedKeyboardInterceptor _embedInterceptor =
+      DiaryEmbedKeyboardInterceptor(floatingCursorRelay: _floatingCursorRelay);
 
   /// 段落选择模式里块上的长按交给段落把手层拖动整组（块包装与把手层共用）。
   final DiaryBlockDragRelay _blockDragRelay = DiaryBlockDragRelay();
 
+  /// 正文文字背景（用户背景色、行内代码底色、查找高亮）的统一绘制暂存表。
+  final DiaryTextBackgroundStore _backgroundStore = DiaryTextBackgroundStore();
+
   /// 输入法剪贴板一次上屏的多行文字（见 [DiaryMultilineInputInterceptor]），
-  /// 排在表格拦截器之后；随控制器在 [_bind] 里重建。
+  /// 排在表格拦截器之后、嵌入块拦截器之前（选中或停在嵌入块上时，已确认的
+  /// 多行 / Markdown 粘贴先走 [DiaryEditorClipboard.pasteInputText]）；随控制
+  /// 器在 [_bind] 里重建。
   late DiaryMultilineInputInterceptor _multilineInterceptor;
   @override
   void initState() {
@@ -291,13 +302,14 @@ class _DiaryEditorState extends ConsumerState<DiaryEditor> {
       if (mounted && !state.isDisposed && state == widget.controller.state) {
         state.service.keyboardService
           ?..registerInterceptor(_tableInterceptor)
-          ..registerInterceptor(_embedInterceptor)
-          ..registerInterceptor(_multilineInterceptor);
+          ..registerInterceptor(_multilineInterceptor)
+          ..registerInterceptor(_embedInterceptor);
       }
     });
   }
 
   void _unregisterInterceptor(DiaryEditorController controller) {
+    _embedInterceptor.resetFloatingCursor();
     if (!controller.state.isDisposed) {
       controller.state.service.keyboardService
         ?..unregisterInterceptor(_tableInterceptor)
@@ -591,6 +603,7 @@ class _DiaryEditorState extends ConsumerState<DiaryEditor> {
       foldLongImages: widget.foldLongImages,
       onOpenLink: _openLink,
       videoPosters: widget.videoPosters,
+      backgroundStore: _backgroundStore,
       overrides: widget.blockComponentOverrides,
     );
     // 上游只在编辑器首次挂载时装入块组件，之后传入新的 builders 不生效：
@@ -649,36 +662,46 @@ class _DiaryEditorState extends ConsumerState<DiaryEditor> {
         widget.appearance,
         code,
         padding: widget.padding,
-        // 引用默认次要色在最外层前置写入未设色片段，查找高亮、盘古之白与
-        // 行内装饰依次在其后生效，避免覆盖用户文字色、链接色与查找高亮。
-        decorator: diaryQuoteInkSpanDecorator(
-          diaryFindSpanDecorator(
-            diaryPanguSpanDecorator(
-              enabled: widget.appearance.typography.panguSpacing,
-              fallbackFontSize: widget.appearance.typography.fontSize,
-              fallbackLetterSpacing: widget.appearance.typography.letterSpacing,
-              inner: diaryEditorSpanDecorator(
-                code,
-                _tracker,
-                widget.appearance.typography.fontSize,
-                links: DiaryLinkSpanOptions(
-                  state: controller.state,
-                  notebooksEnabled: notebooksEnabled,
-                  plainColor: body.color,
-                  onOpen: _openLink,
-                  onOpenWebLink: _openWebLink,
-                  onEditWebLink: _editLink,
+        // 统一文字背景装饰器在最外层提取全部背景色并剥离原生 backgroundColor，
+        // 交由 backgroundBuilder 按紧密字框统一绘制；内层依次叠加引用默认次要色、
+        // 查找高亮、盘古之白与行内装饰，避免覆盖用户文字色、链接色与查找高亮。
+        decorator: diaryTextBackgroundSpanDecorator(
+          store: _backgroundStore,
+          inlineCodeBackground: code.inlinePalette.inlineBackground,
+          inner: diaryQuoteInkSpanDecorator(
+            diaryFindSpanDecorator(
+              diaryPanguSpanDecorator(
+                enabled: widget.appearance.typography.panguSpacing,
+                fallbackFontSize: widget.appearance.typography.fontSize,
+                fallbackLetterSpacing:
+                    widget.appearance.typography.letterSpacing,
+                inner: diaryEditorSpanDecorator(
+                  code,
+                  _tracker,
+                  widget.appearance.typography.fontSize,
+                  links: DiaryLinkSpanOptions(
+                    state: controller.state,
+                    notebooksEnabled: notebooksEnabled,
+                    plainColor: body.color,
+                    onOpen: _openLink,
+                    onOpenWebLink: _openWebLink,
+                    onEditWebLink: _editLink,
+                  ),
                 ),
               ),
             ),
           ),
         ),
+        backgroundBuilder: diaryTextBackgroundBuilder(_backgroundStore),
       ),
       commandShortcutEvents: [
         // `@` 菜单开着时 ↑ / ↓ / Tab 操作候选，先于表格与上游的同键事件。
         if (linking) ...diaryMentionCommandShortcuts(_mentionMenu),
         // 表格里的退格 / Delete / Tab / 方向键先于上游（见该文件）。
         ...diaryTableCommandShortcuts(),
+        // 嵌入块（含并排小图）的方向键与 Home / End 导航，先于上游（上游在
+        // 非文字块上会抛 UnimplementedError 或沿同排小图横跳）。
+        ...diaryEmbedNavigationCommands(),
         for (final command in ['copy', 'cut', 'paste'])
           af.CommandShortcutEvent(
             key: 'diary_$command',
@@ -894,7 +917,33 @@ class _DiaryEditorState extends ConsumerState<DiaryEditor> {
   }
 
   void _onItemPositionsChanged() {
+    _syncThumbnailVisibleRange();
     widget.scrollHandle?._notifyPositionsChanged();
+  }
+
+  /// 修正上游 `visibleRangeNotifier`：并排小图的第 2、3 项是 0 高的占位，
+  /// 上游找最末可见项用严格大于 `itemLeadingEdge`，会把行尾小图截出可见范围，
+  /// 导致点按与拖动光标落不到行尾（见 [diaryVisibleBlockRange]）。
+  void _syncThumbnailVisibleRange() {
+    if (widget.shrinkWrap || widget.controller.isDisposed) return;
+    final positions = _scroll.itemPositionsListener.itemPositions.value;
+    if (positions.isEmpty) return;
+    // `root.children` 由上游节点按结构缓存，不复制整表；`positions` 惰性映射，
+    // 仅检查可见范围首尾两块所在的小图排。
+    final range = diaryVisibleBlockRange(
+      blocks: widget.controller.document.root.children,
+      positions: positions.map(
+        (pos) => (
+          index: pos.index,
+          leadingEdge: pos.itemLeadingEdge,
+          trailingEdge: pos.itemTrailingEdge,
+        ),
+      ),
+      hasHeader: widget.header != null,
+    );
+    if (range != null && _scroll.visibleRangeNotifier.value != range) {
+      _scroll.visibleRangeNotifier.value = range;
+    }
   }
 
   bool get _isScrollAttached =>
@@ -988,6 +1037,7 @@ class _DiaryEditorState extends ConsumerState<DiaryEditor> {
           diaryEditorTextScaler(context),
         ),
         blockDragRelay: _blockDragRelay,
+        floatingCursorRelay: _floatingCursorRelay,
         revealPath: (path) {
           if (path.isNotEmpty &&
               widget.controller.document.nodeAtPath(path) != null &&

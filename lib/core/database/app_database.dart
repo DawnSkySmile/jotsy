@@ -8,6 +8,7 @@ import 'package:meta/meta.dart';
 import 'package:path/path.dart' as p;
 
 import '../../utils/text_stats.dart';
+import '../../utils/text_truncate.dart';
 import 'content_codec.dart';
 import 'diary_blocks/diary_link_target.dart';
 import 'diary_comment_images.dart';
@@ -19,6 +20,8 @@ import 'local_date_text.dart';
 import 'notebook_payload.dart';
 import 'sync_rows.dart';
 import 'todo_focus.dart';
+import 'todo_habit_stats.dart';
+import 'todo_habits.dart';
 import 'todo_recurrence.dart';
 import 'todo_rules.dart';
 import 'todo_sections.dart';
@@ -38,6 +41,8 @@ export 'notebook_payload.dart';
 export 'notebook_rules.dart';
 export 'sync_rows.dart';
 export 'todo_focus.dart';
+export 'todo_habit_stats.dart';
+export 'todo_habits.dart';
 export 'todo_recurrence.dart';
 export 'todo_rules.dart';
 export 'todo_sections.dart';
@@ -95,6 +100,7 @@ part 'app_database_todo_detail_ops.dart';
 part 'app_database_todo_tag_ops.dart';
 part 'app_database_todo_section_ops.dart';
 part 'app_database_todo_focus_ops.dart';
+part 'app_database_todo_habit_ops.dart';
 
 @DriftDatabase(
   tables: <Type>[
@@ -119,6 +125,7 @@ part 'app_database_todo_focus_ops.dart';
     TodoLists,
     Todos,
     TodoFocusSessions,
+    TodoCheckins,
   ],
 )
 class AppDatabase extends _$AppDatabase
@@ -162,12 +169,20 @@ class AppDatabase extends _$AppDatabase
         _AppDatabaseTodoTagOps,
         _AppDatabaseTodoSectionOps,
         _AppDatabaseTodoFocusOps,
+        _AppDatabaseTodoHabitOps,
         _AppDatabaseMigrations {
   AppDatabase() : super(_openConnection());
 
   /// 打开指定路径的 SQLite 数据库文件（桌面数据迁移与路径重绑用）。
   AppDatabase.openFile(File file)
-    : super(LazyDatabase(() async => NativeDatabase.createInBackground(file)));
+    : super(
+        LazyDatabase(
+          () async => NativeDatabase.createInBackground(
+            file,
+            setup: _configureSqliteConnection,
+          ),
+        ),
+      );
 
   /// 测试专用构造：注入自定义 [QueryExecutor]（如内存库），
   /// 便于在不依赖文件系统的前提下验证迁移与查询行为。
@@ -202,13 +217,24 @@ class AppDatabase extends _$AppDatabase
   @override
   Future<void> close() => _closing ??= super.close();
 
+  /// 释放 SQLite 原生页缓存、lookaside 与 FTS5 工作内存回操作系统（切后台或
+  /// 低内存压力时由 `AppMemoryManager` 调用）。连接正在关闭或已关闭时静默跳过。
+  Future<void> shrinkMemory() async {
+    if (_closing != null) return;
+    try {
+      await customStatement('PRAGMA shrink_memory');
+    } catch (_) {
+      // 关闭竞争或测试自定义 executor 不支持时忽略。
+    }
+  }
+
   /// 新的业务唯一 id（UUID v4），与日记、纪念日、草稿、模板、日记本、留言写库时生成的
   /// 同一种。
   /// 供数据库之外需要先定好 id 的场合使用（如旧备份里的单份草稿转为草稿行）。
   static String newBusinessId() => _newBusinessUuid();
 
   @override
-  int get schemaVersion => 25;
+  int get schemaVersion => 26;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -296,6 +322,12 @@ class AppDatabase extends _$AppDatabase
       if (from < 25) {
         await _migrateAddAiMemory(m);
       }
+      // v26 打卡：待办表加 `habit` 列、新增打卡记录表（只存待办的业务 id），
+      // 同样排在 v1 分支之前；必须在 v19 分支之后：从 v19 之前升级时那里已按
+      // 最新定义建表、自带此列。
+      if (from < 26) {
+        await _migrateAddTodoHabits(m);
+      }
       if (from < 2) {
         await _migrateDiariesAddBusinessId();
         // v1 分支已重建最新日记结构，不再逐列迁移，但仍需补齐当前索引。
@@ -340,6 +372,37 @@ LazyDatabase _openConnection() {
   return LazyDatabase(() async {
     final root = await appDataRootDirectory();
     final file = File(p.join(root.path, appDatabaseFileName));
-    return NativeDatabase.createInBackground(file);
+    return NativeDatabase.createInBackground(
+      file,
+      setup: _configureSqliteConnection,
+    );
   });
+}
+
+/// 为 SQLite 原生连接应用内存与并发 PRAGMA：
+/// - `WAL` + `synchronous = FULL` + `busy_timeout = 5000`：在保证掉电/崩溃后
+///   已提交日记不丢失的前提下提升读写并发，并匹配数据迁移的
+///   `PRAGMA wal_checkpoint(TRUNCATE)`；
+/// - `cache_size = -2000`（手机 2 MiB）/ `-4000`（桌面 4 MiB）：封顶页缓存；
+/// - `temp_store = FILE`：避免大表排序/聚合/CTE 临时 B-tree 膨胀进程 RAM；
+/// - `mmap_size = 0`：防止 mmap 文件映射把整库文件计入常驻 RSS。
+///
+/// 保持顶层函数（不捕获外层闭包），确保 Drift 后台 isolate 零额外对象传递。
+void _configureSqliteConnection(dynamic rawDb) {
+  final isDesktop = Platform.isLinux || Platform.isWindows || Platform.isMacOS;
+  final cacheSize = isDesktop ? -4000 : -2000;
+  for (final pragma in <String>[
+    'PRAGMA journal_mode = WAL',
+    'PRAGMA synchronous = FULL',
+    'PRAGMA busy_timeout = 5000',
+    'PRAGMA cache_size = $cacheSize',
+    'PRAGMA temp_store = FILE',
+    'PRAGMA mmap_size = 0',
+  ]) {
+    try {
+      rawDb.execute(pragma);
+    } catch (_) {
+      // 个别只读或特殊环境跳过即可。
+    }
+  }
 }

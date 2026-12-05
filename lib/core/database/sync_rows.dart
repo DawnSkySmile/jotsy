@@ -263,6 +263,7 @@ class SyncRawTodo {
     required this.metadata,
     required this.createdAt,
     required this.updatedAt,
+    this.habit,
   });
 
   final int localId;
@@ -283,6 +284,32 @@ class SyncRawTodo {
   final String metadata;
   final int createdAt;
   final int updatedAt;
+
+  /// 打卡配置原文；null 为普通待办。
+  final String? habit;
+}
+
+/// `todo_checkins` 表的一行。时间为 Unix 秒。
+class SyncRawTodoCheckin {
+  const SyncRawTodoCheckin({
+    required this.localId,
+    required this.checkinId,
+    required this.todoId,
+    required this.day,
+    required this.value,
+    required this.kind,
+    required this.metadata,
+    required this.createdAt,
+  });
+
+  final int localId;
+  final String checkinId;
+  final String todoId;
+  final String day;
+  final double value;
+  final String kind;
+  final String metadata;
+  final int createdAt;
 }
 
 /// `todo_focus_sessions` 表的一行。时间为 Unix 秒。
@@ -434,6 +461,27 @@ class SyncRawAiRecap {
   final int createdAt;
 }
 
+/// `diary_drafts` 表的一行（草稿箱）。时间为 Unix 秒。
+class SyncRawDiaryDraft {
+  const SyncRawDiaryDraft({
+    required this.localId,
+    required this.draftId,
+    required this.title,
+    required this.contentText,
+    required this.payload,
+    required this.createdAt,
+    required this.updatedAt,
+  });
+
+  final int localId;
+  final String draftId;
+  final String title;
+  final String contentText;
+  final String payload;
+  final int createdAt;
+  final int updatedAt;
+}
+
 /// 同一个事务里读出的全部原始行（一致的快照）。
 class SyncRawSnapshot {
   const SyncRawSnapshot({
@@ -449,10 +497,12 @@ class SyncRawSnapshot {
     required this.todoLists,
     required this.todos,
     this.todoFocusSessions = const <SyncRawTodoFocus>[],
+    this.todoCheckins = const <SyncRawTodoCheckin>[],
     this.aiMemoryEntities = const <SyncRawAiMemoryEntity>[],
     this.aiMemories = const <SyncRawAiMemory>[],
     this.aiMemorySources = const <SyncRawAiMemorySource>[],
     this.aiRecaps = const <SyncRawAiRecap>[],
+    this.diaryDrafts = const <SyncRawDiaryDraft>[],
   });
 
   final List<SyncRawDiary> diaries;
@@ -467,8 +517,10 @@ class SyncRawSnapshot {
   final List<SyncRawTodoList> todoLists;
   final List<SyncRawTodo> todos;
   final List<SyncRawTodoFocus> todoFocusSessions;
+  final List<SyncRawTodoCheckin> todoCheckins;
   final List<SyncRawAiMemoryEntity> aiMemoryEntities;
   final List<SyncRawAiMemory> aiMemories;
   final List<SyncRawAiMemorySource> aiMemorySources;
   final List<SyncRawAiRecap> aiRecaps;
+  final List<SyncRawDiaryDraft> diaryDrafts;
 }

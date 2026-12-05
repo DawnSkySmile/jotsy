@@ -156,10 +156,12 @@ LanSyncItemKind lanSyncItemKindOf(SyncEntity entity) {
     SyncEntity.dayMood => LanSyncItemKind.dayMoods,
     SyncEntity.todoList ||
     SyncEntity.todo ||
-    SyncEntity.todoFocus => LanSyncItemKind.todos,
+    SyncEntity.todoFocus ||
+    SyncEntity.todoCheckin => LanSyncItemKind.todos,
     SyncEntity.aiMemoryEntity ||
     SyncEntity.aiMemory => LanSyncItemKind.aiMemory,
     SyncEntity.aiRecap => LanSyncItemKind.aiRecaps,
+    SyncEntity.draft => LanSyncItemKind.drafts,
     SyncEntity.settings || SyncEntity.prefs => LanSyncItemKind.settings,
   };
 }
@@ -199,7 +201,11 @@ LanSyncSessionSummary lanSyncSummaryOf(
     sent: lanSyncChangeCountsOf(result.sent),
     conflictCopies: [
       for (final copy in result.conflictCopies)
-        LanSyncConflictCopy(diaryId: copy.diaryId, title: copy.title),
+        LanSyncConflictCopy(
+          diaryId: copy.diaryId,
+          title: copy.title,
+          isDraft: copy.entity == SyncEntity.draft,
+        ),
     ],
     failureReason: failure == null ? null : lanSyncFailureReasonOf(failure),
   );
